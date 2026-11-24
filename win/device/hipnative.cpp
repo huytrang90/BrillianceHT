@@ -548,6 +548,30 @@ void* n_alloc(int64_t bytes, int kind) {
     }
     if (e != hipSuccess || !p) {
         hip_fail(e == hipSuccess ? hipErrorOutOfMemory : e, "rad_dev_alloc");
+        /* A refused VRAM allocation says what the card and Windows had at that
+         * moment. WDDM charges this process's VRAM to system COMMIT (RAM + page file) as well as to
+         * the card, so a hipMalloc the card has room for can still be refused when commit runs short
+         * (two cards' pools plus the pinned host pools). The card's own free figure and the commit
+         * figures side by side tell which one ran out. */
+        if (kind == RAD_MEM_DEVICE) {
+            int dev = -1;
+            if (hipGetDevice(&dev) != hipSuccess) clear_sticky();
+            size_t fr = 0, tot = 0;
+            if (hipMemGetInfo(&fr, &tot) != hipSuccess) clear_sticky();
+            const os::MemInfo mi = os::mem_info();
+            const bool commit = mi.commit_avail >= 0 && mi.commit_avail < bytes;
+            device_set_error("rad_dev_alloc(%s on card %d): %s. The card reports %s of %s free; "
+                             "%s of commit is available of %s (RAM + page file, which WDDM charges "
+                             "with this process's VRAM), and %s of RAM%s",
+                             humanb(bytes).c_str(), dev,
+                             hipGetErrorString(e == hipSuccess ? hipErrorOutOfMemory : e),
+                             humanb((int64_t)fr).c_str(), humanb((int64_t)tot).c_str(),
+                             humanb(mi.commit_avail).c_str(), humanb(mi.commit_limit).c_str(),
+                             humanb(mi.avail).c_str(),
+                             commit ? ": commit is what ran short; a larger page file or smaller "
+                                      "pinned host pools (--host-pool-mib) raise the room"
+                                    : "");
+        }
         /* Within the pin limit a pin still needs two things free at the moment: physical memory,
          * since it stays resident, and COMMIT (RAM plus page file), which WDDM also charges with
          * this process's VRAM. The message says which ran short. */
