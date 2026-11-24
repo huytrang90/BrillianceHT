@@ -1,0 +1,61 @@
+# Brilliance profile: Qwen3.8-Flash-Next IQR-V4 on two Radeon AI PRO R9700s, tensor parallel (TP2).
+# Same serving settings as profiles\flashnext-2card.yaml, with a lower per-card VRAM cap for a
+# machine whose two discrete cards also drive displays. This file does not replace
+# flashnext-2card.yaml.
+#
+# Why memory.gpu-memory-mib is 30720 (30 GiB a card):
+#   The official two-card profile uses gpu-headroom-mib: 160, which asks for almost all of each
+#   32 GiB card. On a machine where both R9700s also drive monitors, and the primary desktop sits
+#   on one of them, that card already holds a little over 1 GiB of display and OS surfaces. A
+#   31,232 MiB cap still left only about 80 MiB free on that card, and a later media-staging
+#   allocation was refused. Capping each card at 30,720 MiB left enough room for the desktop and
+#   that staging allocation. The 262,144-token int8 KV cache still fit (about 2.7 GiB a card on
+#   the 23 November 2026 community run, Brilliance 0.3.0, commit db95db96).
+#
+# The other serving settings, and what they do, are those of flashnext-2card.yaml. Point `model:`
+# at where the container is. Use your two cards' PCI buses with -Bus.
+#
+#   .\serve.ps1 flashnext-2card-r9700x2-96gb -Bus <bus0>,<bus1>
+#   .\serve.ps1 flashnext-2card-r9700x2-96gb -Bus <bus0>,<bus1> -WhatIf
+#   bin\radiance.exe --config profiles\flashnext-2card-r9700x2-96gb.yaml
+#
+# The model file: StillDeadcode/qwen3.8-next-flash-iqr-v4 on Hugging Face (revision 679c9432),
+# qwen3.8-next-flash-iqr-v4.rad, 113.32 GiB, SHA-256
+# 25aff8c950f4b823bc8b77c8184ed48827cb47058ffce08ae2c83b12e021fea0. Point `model:` at where it is.
+# The timeout below allows a 10-minute load.
+#
+# Loopback only and no key. To serve the local network: .\serve.ps1 flashnext-2card-r9700x2-96gb
+# -Bus <bus0>,<bus1> -Listen 0.0.0.0 -ApiKey env:NAME (or -ApiKey off), and allow the port for
+# the private network only.
+server:
+  host: 127.0.0.1
+  port: 8000
+memory:
+  gpu-memory-mib: 30720
+scheduler:
+  load-timeout: 600s
+models:
+  qwen3.8-next-flash:
+    model: D:/models/hf/StillDeadcode/qwen3.8-next-flash-iqr-v4/qwen3.8-next-flash-iqr-v4.rad
+    tp: 2
+    placement: expert_tiered
+    host-pool-mib: 16384
+    max-num-seqs: 8
+    max-model-len: 262144
+    kv-cache-dtype: i8
+    prefix-cache-mib: 4096
+    checkpoint-slots: 8
+    vision-tower-placement: ram
+    # The drafting stack: up to 5 MTP drafts, coupled drafting, traversal verify, an
+    # adaptive depth that stops at 0.85 and backs off under load. Same as flashnext-2card.yaml.
+    num-speculative-tokens: 5
+    draft-coupling: on
+    draft-verify: traversal
+    draft-depth: adaptive
+    draft-depth-stop: 0.85
+    draft-depth-load: on
+    max-num-batched-tokens: 6144
+    prefill-span: 3
+    ngram-warm: true
+    # weight-prefetch off: same host-staged collective path as flashnext-2card.yaml.
+    weight-prefetch: off
