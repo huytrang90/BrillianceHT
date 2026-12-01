@@ -454,6 +454,9 @@ public:
 
     /* Whether `seq` can grow to `n_tokens` without taking blocks from another sequence. */
     bool can_grow(uint64_t seq, int64_t n_tokens) const;
+    /* Brilliance c1213, B5a2 (BRILLIANCE_KV_WINDOW_CAP): can_grow asks a WINDOW group for no
+     * more blocks than the sequence's window can hold. Off by default. */
+    void set_window_cap(bool on) { window_cap_ = on; }
     /* Drop the state slot of every sequence holding no tokens and put back any slot neither free
      * nor held. The scheduler calls this only when nothing is running or just admitted
      * (IKVManager::release_idle_states). */
@@ -749,6 +752,7 @@ private:
     static int64_t window_table_len(const KVGroupPlan& p, const SeqWindow& w, int64_t n_tokens);
 
     std::vector<KVGroupPlan> plans_;
+    bool window_cap_ = false;   /* set_window_cap */
     std::vector<std::vector<int32_t>> free_blocks_;   /* per group */
     std::vector<std::vector<int32_t>> refcount_;      /* per group, per block */
     /* Per group, per block: the prefix cache holds one of the references. A free block is never

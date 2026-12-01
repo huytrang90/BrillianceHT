@@ -67,6 +67,12 @@ int   mlock(const void* addr, size_t len);
 int   mlock2(const void* addr, size_t len, unsigned flags);
 int   munlock(const void* addr, size_t len);
 int   memfd_create(const char* name, unsigned flags);
+/* A WINDOWS TWIN WITH ONE DIFFERENCE. Linux's mincore says which pages are in the page cache; this
+ * says which are in this process's working set (QueryWorkingSetEx's Valid bit, in vec[i] & 1). A
+ * page read ahead and not yet touched, or trimmed from the working set, reads as out. 0; or -1 with
+ * ENOMEM when any page of [addr, addr + len) is not committed, or with EINVAL when addr is not
+ * page-aligned. */
+int   mincore(void* addr, size_t len, unsigned char* vec);
 
 /* Brilliance's own, not POSIX: many ranges of mapped memory read in with one PrefetchVirtualMemory
  * call, where Linux code would madvise(MADV_WILLNEED) each (libavx avx_ngram.cpp: the disk-tier

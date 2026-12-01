@@ -7921,3 +7921,101 @@ TEST(admin_max_in_flight_tunes_concurrency_live_and_validates_bounds) {
 }
 
 RAD_TEST_MAIN()
+
+TEST(a_sink_counts_preempted_time_only_inside_its_decode_window) {
+    Sink s;
+    s.mark_preempted();                           /* before the first token */
+    s.mark_admitted();
+    s.push(1);
+    CHECK_EQ(s.preempted_ns(), (int64_t)0);
+
+    s.mark_preempted();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    s.mark_admitted();
+    CHECK_EQ(s.preempted_ns(), (int64_t)0);       /* no token after it yet */
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    s.push(2);
+    const int64_t p = s.preempted_ns();
+    CHECK(p >= 20000000);
+    CHECK(p < s.t_last_token_ns() - s.t_first_token_ns());   /* the 5 ms after it ran */
+
+    s.mark_preempted();                           /* cancelled while waiting: never counted */
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    s.mark_admitted();
+    s.finish(Finish::Cancelled);
+    CHECK_EQ(s.preempted_ns(), p);
+}
+
+TEST(a_sink_keeps_the_first_placements_prompt_counts) {
+    set_report_first_placement(true);   /* BR1 setup: the switch */
+    Sink s;
+    s.set_prompt_stats(100000, 90000);
+    s.set_prompt_stats(100000, 0);                /* the recompute found nothing cached */
+    CHECK_EQ(s.n_prompt(), 100000);
+    CHECK_EQ(s.n_cached(), 90000);
+    set_report_first_placement(false);
+}
+
+/* QA-T frozen switch-off and switch-on twins for BR1-ACC-09 (B5b1) and BR1-ACC-10 (B5b2), WI C-1213.
+ * Append to BR1 tests/server_test.cpp. Written from LLD rev b s6, s12. The upstream cases are frozen separately
+ * (fixtures/upstream_6e014a36_*, upstream_3ca81538_*). NOT COMPILED YET. Setter set_report_preempted is the LLD's name.
+ * The LLD names only the getter report_first_placement(); set_report_first_placement(bool) is QA-T's assumed setter.
+ * Every CHECK/REQUIRE stays, in order, no skip, no early return. */
+
+TEST(brl_qat_report_preempted_off_marks_nothing_and_writes_no_key) {
+    set_report_preempted(false);
+    Sink s;
+    s.mark_admitted();
+    s.push(1);
+    sink_preempted(&s);                                      /* the scheduler's call */
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    s.mark_admitted();
+    s.push(2);
+    CHECK_EQ(s.preempted_ns(), (int64_t)0);
+
+    TimingsOut t;
+    t.valid = true;
+    t.prompt_n = 100;
+    t.prompt_ms = 50.0;
+    t.predicted_n = 10;
+    t.decode_n = 9;
+    t.predicted_ms = 90.0;
+    t.preempted_ms = 25.0;                                   /* even a value in hand writes no key */
+    const json with_value = timings_json(t);
+    CHECK(!with_value.contains("preempted_ms"));
+    t.preempted_ms = 0.0;
+    CHECK_EQ(timings_json(t).dump(), with_value.dump());
+}
+
+TEST(brl_qat_report_preempted_on_counts_and_writes_the_key) {
+    set_report_preempted(true);
+    Sink s;
+    s.mark_admitted();
+    s.push(1);
+    sink_preempted(&s);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    s.mark_admitted();
+    s.push(2);
+    CHECK(s.preempted_ns() >= 20000000);
+    TimingsOut t;
+    t.valid = true;
+    t.prompt_n = 100;
+    t.prompt_ms = 50.0;
+    t.predicted_n = 10;
+    t.decode_n = 9;
+    t.predicted_ms = 90.0;
+    t.preempted_ms = 25.0;
+    const json j = timings_json(t);
+    CHECK(j.contains("preempted_ms"));
+    CHECK_NEAR(j["preempted_ms"].get<double>(), 25.0, 1e-9);
+    set_report_preempted(false);
+}
+
+TEST(brl_qat_first_placement_off_the_second_prompt_stats_overwrite) {
+    set_report_first_placement(false);
+    Sink s;
+    s.set_prompt_stats(100000, 90000);
+    s.set_prompt_stats(100000, 0);
+    CHECK_EQ(s.n_prompt(), 100000);
+    CHECK_EQ(s.n_cached(), 0);                               /* BR0's behaviour */
+}

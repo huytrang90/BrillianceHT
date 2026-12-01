@@ -20,6 +20,9 @@
   Delete the CMake cache first.
 .PARAMETER Target
   Build only these targets.
+.PARAMETER CMakeArgs
+  Extra arguments for the configure step, appended last (Brilliance c1213 build arms). Quote each
+  one, so PowerShell does not read it as a parameter name: -CMakeArgs '-DNAME=ON'.
 .PARAMETER KeepGoing
   Keep building past failures (ninja -k 0), to collect every error in one pass.
 #>
@@ -30,7 +33,8 @@ param(
   [int]$Jobs = [Environment]::ProcessorCount,
   [switch]$Reconfigure,
   [string[]]$Target,
-  [switch]$KeepGoing
+  [switch]$KeepGoing,
+  [string[]]$CMakeArgs = @()
 )
 $ErrorActionPreference = 'Continue'
 $repo = Split-Path -Parent $PSScriptRoot
@@ -43,6 +47,7 @@ $cfg = @('-S', $repo, '-B', $build, '-G', 'Ninja',
          "-DCMAKE_TOOLCHAIN_FILE=$repo\win\cmake\windows-rocm.cmake",
          '-DCMAKE_BUILD_TYPE=RelWithDebInfo', "-DRAD_WITH_HIP=$hip")
 if ($Flavor -eq 'hip') { $cfg += "-DRAD_GPU_TARGETS=$env:BRILLIANCE_GPU_TARGETS" }
+$cfg += $CMakeArgs
 & cmake @cfg
 if ($LASTEXITCODE -ne 0) { Write-Host 'configure failed' -ForegroundColor Red; exit 1 }
 

@@ -79,6 +79,20 @@ __device__ __forceinline__ uint4 win_ld_u4(const void* p) {
 
 namespace r4d_win {
 
+/* A 16-byte load from a K/V slot. An i8 slot with its descale is 2 * head_dim + 4 bytes, so its
+ * rows sit 4 bytes off a 16-byte boundary: the card loads them as they are, and the host
+ * emulation reads them through memcpy, since a uint4 dereference there may compile to an aligned
+ * SSE load. */
+__device__ __forceinline__ uint4 win_ld_u4(const void* p) {
+#ifdef __HIP__
+    return *(const uint4*)p;
+#else
+    uint4 v;
+    __builtin_memcpy(&v, p, sizeof v);
+    return v;
+#endif
+}
+
 constexpr int kThreads = 256;
 constexpr int kWaves = kThreads / 32;
 

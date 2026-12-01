@@ -2,6 +2,7 @@
 // which uses are supported and why the rest are refused.
 
 #include <windows.h>
+#include <psapi.h>
 #include <io.h>
 #include <errno.h>
 #include <stddef.h>
@@ -185,6 +186,38 @@ int brl_prefetch_ranges(const brl_prefetch_range* ranges, size_t n, char* why, s
                  (unsigned long)e, k ? ": " : "", msg);
     }
     return fail_i(brl_errno_from_win32(e));
+}
+
+int mincore(void* addr, size_t len, unsigned char* vec) {
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    const uintptr_t pg = si.dwPageSize, a = (uintptr_t)addr;
+    if (!vec || (a & (pg - 1))) return fail_i(EINVAL);
+    if (len == 0) return 0;
+    const uintptr_t end = a + ((len + pg - 1) & ~(pg - 1));
+    if (end <= a) return fail_i(ENOMEM);
+    // Checked first: QueryWorkingSetEx succeeds with Valid 0 for an address that is not mapped.
+    for (uintptr_t p = a; p < end;) {
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (!VirtualQuery((const void*)p, &mbi, sizeof mbi) || mbi.State != MEM_COMMIT)
+            return fail_i(ENOMEM);
+        p = (uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+    }
+    PSAPI_WORKING_SET_EX_INFORMATION info[64];
+    const size_t total = (size_t)((end - a) / pg);
+    for (size_t done = 0; done < total;) {
+        const size_t k = total - done < 64 ? total - done : 64;
+        for (size_t i = 0; i < k; ++i) {
+            info[i] = {};
+            info[i].VirtualAddress = (PVOID)(a + (done + i) * pg);
+        }
+        if (!QueryWorkingSetEx(GetCurrentProcess(), info, (DWORD)(k * sizeof info[0])))
+            return fail_i(brl_errno_from_win32(GetLastError()));
+        for (size_t i = 0; i < k; ++i)
+            vec[done + i] = info[i].VirtualAttributes.Valid ? 1 : 0;
+        done += k;
+    }
+    return 0;
 }
 
 int mlock(const void* addr, size_t len) {

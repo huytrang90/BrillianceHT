@@ -7,6 +7,7 @@
  * token set, flat bytes after the floor is set, the recycling boundary, the exclusion from the
  * prefix cache and snapshots, and that a fixed-window group (gemma4's) is exactly what it was.
  */
+#include "brl_c1213.h"
 #include "rad_test.h"
 
 #include "mem/kv.h"
@@ -630,3 +631,74 @@ TEST(rswa_flat_kv_bytes_after_prefill_plus_128) {
 }
 
 RAD_TEST_MAIN()
+
+/* QA-T frozen cases for BR1-ACC-06 (B5a2 window cap in KVManager::can_grow), WI C-1213.
+ * Append to BR1 tests/kv_window_test.cpp with #include "brl_c1213.h". Written from LLD rev b s5.2, s12 on the BR0
+ * (f1ce201) helpers window_config, window_group, groups_of, configure_pools. NOT COMPILED OR RUN YET. The coder may
+ * change setup lines; every CHECK/REQUIRE stays, in order, no skip, no early return. A failing REQUIRE means the pool
+ * arithmetic is wrong: back to QA-T. */
+
+/* win.set false: a declared sliding window, no per-sequence runtime window. */
+TEST(brl_qat_window_cap_clamps_a_fixed_window_group) {
+    const std::vector<KVGroupInfo> g = groups_of(window_group(128, 128));
+    Config cfg = window_config();
+    Pools pools;
+    CHECK_OK(configure_pools(pools, cfg));
+    KVManager kv;
+    CHECK_OK(kv.configure(g, cfg, pools.kv()));
+    CHECK_OK(kv.add_sequence(1));
+    const int64_t n = 4096;                                  /* 32 blocks if the whole prompt is counted */
+    REQUIRE((int64_t)32 > (int64_t)kv.available_blocks(G_WIN));
+    const int64_t used = (int64_t)brl_c1213_counters().window_cap_used.load();
+    CHECK(!kv.can_grow(1, n));                               /* the default is off */
+    CHECK_EQ((int64_t)brl_c1213_counters().window_cap_used.load() - used, 0ll);
+    kv.set_window_cap(true);
+    CHECK(kv.can_grow(1, n));
+    CHECK((int64_t)brl_c1213_counters().window_cap_used.load() - used > 0);
+    kv.set_window_cap(false);
+    CHECK(!kv.can_grow(1, n));
+    kv.free_sequence(1);
+}
+
+/* win.set true: a runtime window; the table is the reference blocks plus the ring. */
+TEST(brl_qat_window_cap_clamps_a_runtime_window) {
+    const int64_t B = 128, W = 128, P = 400;
+    const std::vector<KVGroupInfo> g = groups_of(window_group(B, W));
+    Config cfg = window_config();
+    Pools pools;
+    CHECK_OK(configure_pools(pools, cfg));
+    KVManager kv;
+    CHECK_OK(kv.declare_runtime_window(G_WIN, W));
+    CHECK_OK(kv.configure(g, cfg, pools.kv()));
+    CHECK_OK(kv.add_sequence(1));
+    CHECK_OK(kv.set_window(1, P, W));
+    const int64_t n = P + 100000;                            /* 785 blocks unclamped, a handful clamped */
+    REQUIRE((int64_t)785 > (int64_t)kv.available_blocks(G_WIN));
+    REQUIRE((int64_t)kv.available_blocks(G_WIN) >= 4);
+    CHECK(!kv.can_grow(1, n));
+    kv.set_window_cap(true);
+    CHECK(kv.can_grow(1, n));
+    kv.free_sequence(1);
+}
+
+/* A FULL group answers the same with the cap on. */
+TEST(brl_qat_window_cap_leaves_a_full_group_unchanged) {
+    KVGroupInfo full = window_group(128, 0);
+    full.name = "attn";
+    full.decl.kind = RAD_KV_FULL;
+    const std::vector<KVGroupInfo> g = groups_of(full);
+    Config cfg = window_config();
+    Pools pools;
+    CHECK_OK(configure_pools(pools, cfg));
+    KVManager kv;
+    CHECK_OK(kv.configure(g, cfg, pools.kv()));
+    CHECK_OK(kv.add_sequence(1));
+    const int64_t fits = 4096;
+    const int64_t too_long = ((int64_t)kv.available_blocks(G_WIN) + 8) * 128;
+    for (int on = 0; on < 2; ++on) {
+        kv.set_window_cap(on != 0);
+        CHECK(kv.can_grow(1, fits));
+        CHECK(!kv.can_grow(1, too_long));
+    }
+    kv.free_sequence(1);
+}

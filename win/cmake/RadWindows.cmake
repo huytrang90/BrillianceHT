@@ -18,6 +18,10 @@ set(BRILLIANCE_VERSION "0.3.4" CACHE INTERNAL "Brilliance's release")
 set(BRILLIANCE_UPSTREAM "v2.4.1 fe12b49a610b6b7f57f747a84369441a258fabe3" CACHE INTERNAL
     "the upstream tag and commit Brilliance is pinned to")
 
+# Brilliance c1213 B3 (build arm BR1f): rad_core's HIP units get rad_hip_repeatable but not
+# rad_hipify's -ffp-contract=off. OFF is the build as before.
+option(BRL_CORE_FP_CONTRACT_OFF "Brilliance c1213: -ffp-contract=off on rad_core's four HIP units" OFF)
+
 # An install goes to Program Files\Brilliance unless the configure named a prefix; CMake's own
 # default is Program Files (x86)\<project>, the 32-bit directory under radiance's name.
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
@@ -379,11 +383,25 @@ function(brl_windows_finalize)
     list(APPEND _src "${CMAKE_SOURCE_DIR}/win/device/hip_copy.hip")
     set_source_files_properties("${CMAKE_SOURCE_DIR}/win/device/hip_copy.hip" PROPERTIES LANGUAGE HIP)
     set_property(TARGET rad_core PROPERTY SOURCES "${_src}")
+    # Brilliance c1213 B3: here, where rad_core has all four of its HIP units (hip_copy.hip is
+    # added just above).
+    if(BRL_CORE_FP_CONTRACT_OFF)
+      target_compile_options(rad_core PRIVATE $<$<COMPILE_LANGUAGE:HIP>:-ffp-contract=off>)
+    endif()
     get_target_property(_lo rad_core INTERFACE_LINK_OPTIONS)
     if(_lo)
       list(FILTER _lo EXCLUDE REGEX "^LINKER:(-rpath,|--export-dynamic-symbol=)")
       set_property(TARGET rad_core PROPERTY INTERFACE_LINK_OPTIONS "${_lo}")
     endif()
+  endif()
+
+  # BRILLIANCE c1213: what this build was compiled with, for the start-up line (core/brl_c1213.cpp),
+  # on that file alone and in every flavour. TARGET_DIRECTORY: rad_core is made in core/, and a
+  # source property set from here is not seen by that directory's targets without it.
+  if(TARGET rad_core)
+    set_source_files_properties("${CMAKE_SOURCE_DIR}/core/brl_c1213.cpp" TARGET_DIRECTORY rad_core
+      PROPERTIES COMPILE_DEFINITIONS
+      "BRL_C1213_CORE_FPC=$<BOOL:${BRL_CORE_FP_CONTRACT_OFF}>;BRL_C1213_VOPD=$<BOOL:${RAD_HIP_VOPD_REPEATABLE}>")
   endif()
 
   # THE HUGGING FACE FETCHER. core/hf_model.cpp runs <exe>\..\libexec\brilliance\hfget.ps1 for a
