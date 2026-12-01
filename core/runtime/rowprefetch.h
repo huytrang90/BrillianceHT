@@ -40,9 +40,19 @@
  *   pages the sample missed are still asked for without the kernel waiting on the asking.
  * The hints are the same pages either way, so the output cannot change.
  *
- * --row-prefetch off (CtxDesc::row_prefetch) turns it off, for an A/B of the gather's cost.
+ * CtxDesc::row_prefetch turns it off. Brilliance: engine bring-up sets it from the switch
+ * BRILLIANCE_ROW_PREFETCH (core/brl_c1213.cpp), off by default.
+ *
+ * Brilliance, Windows: the hint is brl_prefetch_ranges (PrefetchVirtualMemory), many runs a call.
+ * mincore is the compat twin, which reads working-set membership, not the page cache: a page read
+ * ahead and not yet touched counts as out, so such a gather takes the in-front path. A hint reads
+ * the same bytes either way, so only the choice of path can differ.
  */
 #pragma once
+#ifdef _WIN32
+#include <sys/mman.h>   /* brl_prefetch_range */
+#endif
+
 #include <atomic>
 #include <condition_variable>
 #include <cstddef>
@@ -82,8 +92,20 @@ using PageRun = std::pair<uintptr_t, uintptr_t>;
 struct RowPrefetchScratch {
     std::vector<PageRun> runs;
     size_t               cap = 0;
+#ifdef _WIN32
+    /* Brilliance: the runs of the next OS call, and the same runs in its form. */
+    std::vector<PageRun>            batch;
+    std::vector<brl_prefetch_range> ranges;
+    void reserve(size_t n) { runs.reserve(n); batch.reserve(n); ranges.reserve(n); cap = n; }
+#else
     void reserve(size_t n) { runs.reserve(n); cap = n; }
+#endif
 };
+
+/* Brilliance test seam: null by default. When set, called after each OS hint call with the page
+ * runs that call asked for and its return code. It changes no hint and no value a kernel reads. */
+void row_prefetch_set_hint_hook(void (*fn)(const PageRun* runs, size_t n, int rc, void* ud),
+                                void* ud);
 
 /* Rows [0, m) of `ids` (I32, U32, I64 or I16; any strides), read through `rp` against the bound
  * tensors `t` (the table operands' data). Calls `emit` with every merged run, sorted, when the
@@ -95,7 +117,8 @@ template <class Emit>
 int64_t row_page_runs(const RowPrefetch& rp, const RadTensor& ids, int64_t m, const RadTensor* t,
                       int64_t page, RowPrefetchScratch* s, Emit&& emit);
 
-/* row_page_runs with madvise(MADV_WILLNEED) as the emitter: pages advised (>= 0), or -1. */
+/* row_page_runs with the OS hint as the emitter (Linux madvise(MADV_WILLNEED) a run, Windows
+ * brl_prefetch_ranges over the scratch's batch): pages advised (>= 0), or -1. */
 int64_t row_prefetch(const RowPrefetch& rp, const RadTensor& ids, int64_t m, const RadTensor* t,
                      RowPrefetchScratch* s);
 

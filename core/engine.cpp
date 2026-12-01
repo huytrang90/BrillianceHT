@@ -3,6 +3,7 @@
  * their own files (engine_priv.h).
  */
 #include "engine_priv.h"
+#include "brl_c1213.h"
 #include "place/expert_memory.h"
 #include "gen/driver.h"
 #include "gen/audio_driver.h"
@@ -997,6 +998,7 @@ Engine::~Engine() {
         fatal("model %s: refusing to free memory after a failed device fence; exiting for restart",
               cfg_.served_model_name.c_str());
     depth_log_stats("final");
+    brl_c1213_log_counters("stop");
     /* Brilliance: what the fault poll on steps with no sampled row added to them (collect_step). */
     if (nowait_polls_ > 0)
         RAD_INFO("collective fault poll on steps with no sampled row (final): %lld poll(s), "

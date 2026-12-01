@@ -13,6 +13,47 @@ bool row_gather_op(const std::string& op) {
            op == "embed_lookup_ggml";
 }
 
+namespace {
+
+std::atomic<void (*)(const PageRun*, size_t, int, void*)> g_hint_fn{nullptr};
+std::atomic<void*>                                        g_hint_ud{nullptr};
+
+void hint_report(const PageRun* runs, size_t n, int rc) {
+    if (auto fn = g_hint_fn.load(std::memory_order_acquire))
+        fn(runs, n, rc, g_hint_ud.load(std::memory_order_relaxed));
+}
+
+/* The table is read-only and mapped; a failure (a range the OS will not read ahead) leaves the
+ * read to the fault, as without the hint. */
+#ifdef _WIN32
+/* The worker's batch: small, so that a stop waits for one short OS call. */
+const size_t kWorkerHintBatch = 256;
+
+/* One OS call over the scratch's batch, which it empties. */
+void hint_batch(RowPrefetchScratch* s) {
+    if (s->batch.empty()) return;
+    s->ranges.clear();
+    for (const PageRun& r : s->batch)
+        s->ranges.push_back({(void*)r.first, (size_t)(r.second - r.first)});
+    const int rc = ::brl_prefetch_ranges(s->ranges.data(), s->ranges.size(), nullptr, 0);
+    hint_report(s->batch.data(), s->batch.size(), rc);
+    s->batch.clear();
+}
+#else
+void hint_one(const PageRun& r) {
+    const int rc = ::madvise((void*)r.first, (size_t)(r.second - r.first), MADV_WILLNEED);
+    hint_report(&r, 1, rc);
+}
+#endif
+
+}  /* namespace */
+
+void row_prefetch_set_hint_hook(void (*fn)(const PageRun* runs, size_t n, int rc, void* ud),
+                                void* ud) {
+    g_hint_ud.store(ud, std::memory_order_relaxed);
+    g_hint_fn.store(fn, std::memory_order_release);
+}
+
 int64_t row_prefetch_page() {
     static const int64_t pg = [] {
         const long v = ::sysconf(_SC_PAGESIZE);
@@ -59,22 +100,24 @@ void row_runs_merge(std::vector<PageRun>* runs) {
 
 int64_t row_prefetch(const RowPrefetch& rp, const RadTensor& ids, int64_t m, const RadTensor* t,
                      RowPrefetchScratch* s) {
-    return row_page_runs(rp, ids, m, t, row_prefetch_page(), s, [](const PageRun& r) {
-        /* The table is read-only and mapped; a failure (a range the kernel will not read ahead)
-         * leaves the read to the fault, as without the hint. */
-        (void)::madvise((void*)r.first, (size_t)(r.second - r.first), MADV_WILLNEED);
+#ifdef _WIN32
+    const size_t cap = s->cap ? s->cap : 1024;
+    const int64_t pages = row_page_runs(rp, ids, m, t, row_prefetch_page(), s,
+                                        [&](const PageRun& r) {
+        s->batch.push_back(r);
+        if (s->batch.size() >= cap) hint_batch(s);
     });
+    hint_batch(s);
+    return pages;
+#else
+    return row_page_runs(rp, ids, m, t, row_prefetch_page(), s,
+                         [](const PageRun& r) { hint_one(r); });
+#endif
 }
 
 /* ------------------------------------------------------------------ beside the kernel */
 
 bool row_pages_resident(const RowPrefetch& rp, const RadTensor& ids, int64_t m, const RadTensor* t) {
-#if defined(_WIN32)
-    /* Brilliance: no mincore on Windows. "Not known resident" keeps the read-ahead inline, ahead of
-     * the gather (Ctx::row_prefetch_run), as before the worker beside the kernel existed. */
-    (void)rp; (void)ids; (void)m; (void)t;
-    return false;
-#else
     if (rp.n <= 0 || m <= 0 || !ids.data) return false;
     const int64_t pg = row_prefetch_page();
     const uintptr_t mask = ~(uintptr_t)(pg - 1);
@@ -96,7 +139,6 @@ bool row_pages_resident(const RowPrefetch& rp, const RadTensor& ids, int64_t m, 
         }
     }
     return true;
-#endif
 }
 
 RowPrefetchWorker::~RowPrefetchWorker() {
@@ -145,12 +187,31 @@ void RowPrefetchWorker::loop() {
             if (quit_) return;
             have_ = false;
         }
+#ifdef _WIN32
+        int64_t issued = 0;
+        auto send = [&] {
+            for (const PageRun& r : s_.batch)
+                issued += (int64_t)((r.second - r.first) / (uintptr_t)row_prefetch_page());
+            hint_batch(&s_);
+        };
+        row_page_runs(rp_, ids_, m_, t_, row_prefetch_page(), &s_, [&](const PageRun& r) {
+            if (stop_.load(std::memory_order_relaxed)) return false;
+            s_.batch.push_back(r);
+            if (s_.batch.size() >= kWorkerHintBatch) send();
+            return true;
+        });
+        /* Stopped: the kernel has returned, so a batch not yet asked for is dropped. */
+        if (stop_.load(std::memory_order_relaxed)) s_.batch.clear();
+        else                                       send();
+        const int64_t pages = issued;
+#else
         const int64_t pages = row_page_runs(rp_, ids_, m_, t_, row_prefetch_page(), &s_,
                                             [&](const PageRun& r) {
             if (stop_.load(std::memory_order_relaxed)) return false;
-            (void)::madvise((void*)r.first, (size_t)(r.second - r.first), MADV_WILLNEED);
+            hint_one(r);
             return true;
         });
+#endif
         pages_ = pages > 0 ? pages : 0;
         /* Release: pages_ is published, and the ids are no longer read. */
         busy_.store(false, std::memory_order_release);
