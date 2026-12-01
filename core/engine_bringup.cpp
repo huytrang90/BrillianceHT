@@ -5,6 +5,7 @@
  * Separate from engine.cpp (the hot step loop), with which it shares only the Engine's fields.
  */
 #include "engine_priv.h"
+#include "brl_c1213.h"
 #include <dlfcn.h>
 #include "rad_internal.h"
 #include "engine_hostmem.h"
@@ -6104,6 +6105,10 @@ int Engine::configure_kv() {
         if (ppc_follower())
             for (auto& r : ranks_) r->kv.set_checkpoint_leader_ids(true);
     }
+    /* Brilliance c1213: the switches are first read here, ahead of what takes them, and printed
+     * once for the engine, read back. 0.3.3 already runs prefix sweep_dead, the WINDOW can_grow
+     * cap, and row-prefetch on by default; those are not switched off here. */
+    brl_c1213_log_switches();
     for (auto& r : ranks_) {
         LogRank lr(r->index);
         RAD_TRY(r->prefix.configure(cfg_, &r->kv, geo_.checkpoint_interval));

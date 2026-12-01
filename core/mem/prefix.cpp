@@ -1,6 +1,7 @@
 /* prefix.cpp -- see prefix.h. */
 #include "mem/prefix.h"
 
+#include "brl_c1213.h"
 #include "mem/kvtier.h"
 
 #include <algorithm>
@@ -819,9 +820,14 @@ int64_t PrefixCache::sweep_dead() {
     }
     stats_.dead += gone;
     stats_.ckpt_dead += ck_gone;
-    if (gone || ck_gone)
+    if (gone || ck_gone) {
+        BrlC1213Counters& c = brl_c1213_counters();
+        c.sweeps.fetch_add(1, std::memory_order_relaxed);
+        c.sweep_entries.fetch_add(gone, std::memory_order_relaxed);
+        c.sweep_ckpts.fetch_add(ck_gone, std::memory_order_relaxed);
         RAD_DEBUG("prefix cache: %lld entr%s and %lld snapshot(s) nothing could hit given up",
                   (long long)gone, gone == 1 ? "y" : "ies", (long long)ck_gone);
+    }
     return gone;
 }
 

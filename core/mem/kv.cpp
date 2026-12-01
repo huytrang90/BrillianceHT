@@ -1,4 +1,5 @@
 /* kv.cpp -- see kv.h. */
+#include "brl_c1213.h"
 #include "mem/kv.h"
 
 #include "kvstream/carve.h"
@@ -1142,6 +1143,7 @@ bool KVManager::can_grow(uint64_t id, int64_t n_tokens) const {
             if (p.kind == RAD_KV_WINDOW) {
                 if (s->win[g].set) want = window_table_len(p, s->win[g], n_tokens) - first;
                 else               want = std::min(want, window_seq_cap(p));
+                ++brl_c1213_counters().window_cap_used;
             }
             int64_t need = want - (int64_t)s->blocks[g].size();
             if (need < 0) need = 0;
