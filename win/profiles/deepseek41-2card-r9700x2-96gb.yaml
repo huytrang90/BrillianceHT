@@ -1,0 +1,76 @@
+# Brilliance profile: DeepSeek-V4.1-Flash-1017 (bakon3's uncensored RAD2 file) on two Radeon AI
+# PRO R9700s, tensor parallel (TP2). This is a layout for a Windows machine with 96 GB of system
+# RAM (93.5 GiB visible) whose two discrete cards also drive displays. This file does not replace
+# deepseek41-2card.yaml, whose official short-context preview pins a 40 GiB host pool and a
+# 24 GiB expert-RAM store.
+#
+# Why the layout differs from deepseek41-2card.yaml:
+#   memory.gpu-memory-mib: 30720
+#                                 same display-headroom cap as flashnext-2card-r9700x2-96gb.yaml.
+#                                 The official two-card DeepSeek profile leaves gpu-memory-mib
+#                                 unset. On a machine where both R9700s also drive monitors, and
+#                                 the primary desktop sits on one of them, that card already holds
+#                                 a little over 1 GiB of display and OS surfaces. A 31,232 MiB cap
+#                                 still left too little free for a later media-staging allocation;
+#                                 30,720 MiB a card left enough room.
+#   host-pool-mib: 2160           the official 40,960 MiB pinned pool (20 GiB a rank) would not
+#                                 fit under the pin limit Windows gave a process that sees two
+#                                 devices on the test machine (35.04 GiB). 2,160 MiB (1,080 MiB a
+#                                 rank) is the smallest even total that still admitted the file-
+#                                 tier staging windows (about 1.05 GiB of pinned staging a rank).
+#   expert-ram-mib: 0             the official 24,576 MiB RAM store is omitted; overflow stays on
+#                                 the file tier. Combined with the smaller host pool, host memory
+#                                 in use while serving stayed near 42-45 GiB of 93.5 GiB visible
+#                                 on the 23 November 2026 community run.
+#   weights-file-relayout: true   with the file tier holding routed experts that do not fit on
+#                                 the card or in the small host pool, let the file tier take a
+#                                 routed expert whose kernel relays its container planes
+#                                 (REFERENCE.md, weights-file-relayout).
+#   max-model-len: 262144         the official preview is specified at 4,096 tokens. This file
+#                                 raises the cap so a longer context can be requested. On the
+#                                 community run, 2K through 128K speed steps and needles completed
+#                                 on this layout; a 256K speed step also ran. Confirm a long
+#                                 context on your machine with a plan-only copy (see
+#                                 deepseek41-2card.yaml) before serving it.
+#
+# The other serving settings, and what they do, are those of deepseek41-2card.yaml.
+# Point `model:` at where the container is. Use your two cards' PCI buses with -Bus.
+#
+#   .\serve.ps1 deepseek41-2card-r9700x2-96gb -Bus <bus0>,<bus1>
+#   bin\radiance.exe --config profiles\deepseek41-2card-r9700x2-96gb.yaml
+#
+# The model file: bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad on Hugging Face,
+# deepseek-v4.1-flash-1017-uncensored.rad, 269,650,269,832 bytes (251.13 GiB), reassembled from the
+# repository's six parts. Point `model:` at where it is. The separate Q8_0 DSpark sidecar beside it
+# is not used.
+#
+# Loopback only and no key. To serve the local network: .\serve.ps1 deepseek41-2card-r9700x2-96gb
+# -Listen 0.0.0.0 -ApiKey env:NAME (or -ApiKey off), and allow the port for the private network only.
+server:
+  host: 127.0.0.1
+  port: 8000
+  kernels: libr4d,libref
+memory:
+  gpu-memory-mib: 30720
+scheduler:
+  load-timeout: 1200s
+models:
+  deepseek-v4.1-flash:
+    model: D:/models/hf/bakon3/DeepSeek-V4.1-Flash-1017-uncensored-rad/deepseek-v4.1-flash-1017-uncensored.rad
+    tp: 2
+    tp-wire: exact
+    p2p: off
+    placement: expert_tiered
+    host-pool-mib: 2160
+    weights-disk-tier: true
+    weights-file-relayout: true
+    expert-ram-mib: 0
+    max-model-len: 262144
+    max-num-seqs: 1
+    max-num-batched-tokens: 512
+    kv-cache-dtype: bf16
+    num-speculative-tokens: 0
+    ngram-placement: disk
+    deterministic: true
+    # weight-prefetch off: same host-staged collective path as deepseek41-2card.yaml.
+    weight-prefetch: off
