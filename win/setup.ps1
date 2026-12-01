@@ -156,7 +156,7 @@ Say-Step "Visual Studio Build Tools (MSVC $MsvcToolset tested, SDK $SdkVersion)"
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
 $vs = $null
 if (Test-Path $vswhere) {
-  $vsPath = (& $vswhere -products * -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) | Select-Object -First 1
+  $vsPath = (& $vswhere -products * -prerelease -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath) | Select-Object -First 1
   if ($vsPath) {
     $msvc = Select-MsvcToolset -MsvcRoot (Join-Path $vsPath 'VC\Tools\MSVC') -Tested $MsvcToolset
     $vs = [pscustomobject]@{
