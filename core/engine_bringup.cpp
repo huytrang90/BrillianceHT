@@ -3182,6 +3182,36 @@ int Engine::plan() {
     }
 #endif
 
+    /* Brilliance (C-1213): with several cards, every card's VRAM pools first, then every rank's
+     * pinned host pool. Windows charges each card's VRAM to system commit as well as to the card,
+     * and pinned host memory to commit too, so in the old order (rank by rank: VRAM, then host)
+     * rank 0's pinned pool was taken before rank 1's weights, and the weights block is the
+     * allocation that must not be the one left without room. Same pools, same sizes, same
+     * refusals; only the order changes. BRILLIANCE_POOLS_DEVICE_FIRST=0 keeps the old order. */
+    bool device_first = !cfg_.plan_only && ranks_.size() > 1;
+    if (const char* e = std::getenv("BRILLIANCE_POOLS_DEVICE_FIRST"); e && e[0] == '0')
+        device_first = false;
+    if (device_first) {
+        for (int phase = 0; phase < 2; ++phase)
+            for (size_t ri = 0; ri < ranks_.size(); ++ri) {
+                auto& r = ranks_[ri];
+                const Config& rc = rank_cfg_[ri];
+                LogRank lr(r->index);
+                RAD_TRY(rad_dev_set(r->device));
+                RadDeviceProps props{};
+                rad_dev_props(r->device, &props);
+                const int s = phase == 0 ? r->pools.configure_device(rc, props.vram_bytes)
+                                         : r->pools.configure_host(rc);
+                if (phase == 1 || s < 0) RAD_INFO("pools:\n%s", r->pools.fit_report().c_str());
+                if (s < 0) {
+                    report_pool_refusal(r->index, r->device, r->pools, rc);
+                    return s;
+                }
+            }
+        RAD_INFO("pools: every card's VRAM pools were allocated before any pinned host pool "
+                 "(%zu ranks; BRILLIANCE_POOLS_DEVICE_FIRST=0 for rank-by-rank)", ranks_.size());
+    }
+
     for (size_t ri = 0; ri < ranks_.size(); ++ri) {
         auto& r = ranks_[ri];
         /* This rank's own split: cfg_ field for field unless the block above re-split it. */
@@ -3196,7 +3226,7 @@ int Engine::plan() {
         /* Every pool is budgeted explicitly, with no profiling pass or utilisation fraction
          * (spec §6). Pools refuses by name and amount rather than shrinking anything.
          * Brilliance: --plan-only plans against the same split without allocating it. */
-        if (!cfg_.plan_only) {
+        if (!cfg_.plan_only && !device_first) {
             int s = r->pools.configure(rc, props.vram_bytes);
             RAD_INFO("pools:\n%s", r->pools.fit_report().c_str());
             if (s < 0) {
