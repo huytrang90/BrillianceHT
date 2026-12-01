@@ -147,6 +147,15 @@ public:
     int configure(const Config& cfg, int64_t vram_capacity,
                   MemAllocator* device = nullptr, MemAllocator* host = nullptr);
 
+    /* Brilliance (C-1213): configure() in two phases, so an engine with several cards can claim
+     * every card's VRAM pools before any rank pins host memory. Each card's VRAM is charged to
+     * Windows' system commit as well as to the card, and so is pinned host memory; with the old
+     * order rank 0's pinned pool was taken before rank 1's weights. The refusals are the same as
+     * configure()'s. configure_host() must follow a configure_device() that succeeded, and only
+     * then is the Pools configured(). */
+    int configure_device(const Config& cfg, int64_t vram_capacity, MemAllocator* device = nullptr);
+    int configure_host(const Config& cfg, MemAllocator* host = nullptr);
+
     Pool& weights()     { return weights_; }
     Pool& kv()          { return kv_; }
     Pool& host_pinned() { return host_; }

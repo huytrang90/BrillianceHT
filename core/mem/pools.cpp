@@ -250,6 +250,78 @@ int Pools::configure(const Config& cfg, int64_t vram_capacity,
     return RAD_OK;
 }
 
+/* Brilliance (C-1213): configure()'s VRAM half. The budget checks are configure()'s, word for word;
+ * the host pool is left for configure_host(). */
+int Pools::configure_device(const Config& cfg, int64_t vram_capacity, MemAllocator* device) {
+    configured_ = false;
+    fit_report_.clear();
+    if (!device) device = &rad_device_allocator();
+
+    const int64_t MiB = 1024 * 1024;
+    const int64_t w  = cfg.vram_weights_mib  * MiB;
+    const int64_t kv = cfg.vram_kv_mib       * MiB;
+
+    std::string missing;
+    if (cfg.vram_weights_mib <= 0) missing += "  vram_weights resolved to 0 MiB\n";
+    if (cfg.vram_kv_mib      <= 0) missing += "  vram_kv resolved to 0 MiB\n";
+    if (!missing.empty()) {
+        fit_report_ = "VRAM pool budgets are empty: the budget resolver (core/mem/vram_budget.cpp) "
+                      "did not run before the pools were configured:\n" + missing;
+        RAD_ERR("%s", fit_report_.c_str());
+        return RAD_E_INVAL;
+    }
+
+    const int64_t want = w + kv;
+    if (vram_capacity > 0 && want > vram_capacity) {
+        fit_report_ = fmt(
+            "VRAM budgets do not fit:\n"
+            "  vram_weights   %10s\n"
+            "  vram_kv        %10s\n"
+            "  ------------------------\n"
+            "  total          %10s\n"
+            "  card total     %10s\n"
+            "  over by        %10s\n"
+            "The resolved split is larger than the card, which the resolver does not produce: a "
+            "wiring bug (spec §6).\n",
+            humanb(w).c_str(), humanb(kv).c_str(),
+            humanb(want).c_str(), humanb(vram_capacity).c_str(),
+            humanb(want - vram_capacity).c_str());
+        RAD_ERR("%s", fit_report_.c_str());
+        return RAD_E_NOMEM;
+    }
+
+    int st = RAD_OK;
+    int s;
+    if ((s = weights_.init("vram_weights", w,  RAD_MEM_DEVICE, device)) < 0) st = s;
+    if ((s = kv_.init_elastic("vram_kv", std::max(kv, cfg.kv_reserve), RAD_MEM_DEVICE, device)) < 0)
+        st = s;
+
+    fit_report_  = weights_.report();
+    fit_report_ += kv_.report();
+    if (st < 0) {
+        RAD_ERR("pool allocation refused:\n%s", fit_report_.c_str());
+        return st;
+    }
+    return RAD_OK;
+}
+
+/* Brilliance (C-1213): configure()'s host half, after configure_device(). */
+int Pools::configure_host(const Config& cfg, MemAllocator* host) {
+    configured_ = false;
+    if (!host) host = &rad_device_allocator();
+    const int64_t hp = cfg.host_pool_total_mib() * (int64_t)1024 * 1024;
+    const int st = host_.init("host_pool", hp, RAD_MEM_HOST_MAPPED, host);
+    fit_report_  = weights_.report();
+    fit_report_ += kv_.report();
+    fit_report_ += host_.report();
+    if (st < 0) {
+        RAD_ERR("pool allocation refused:\n%s", fit_report_.c_str());
+        return st;
+    }
+    configured_ = true;
+    return RAD_OK;
+}
+
 std::vector<Shortfall> Pools::shortfalls() const {
     std::vector<Shortfall> out;
     for (const Pool* p : { &weights_, &kv_, &host_ })

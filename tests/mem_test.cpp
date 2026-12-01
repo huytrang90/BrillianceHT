@@ -226,6 +226,33 @@ TEST(pool_oversubscription_is_refused_by_name) {
     CHECK(!p.configured());
 }
 
+/* Brilliance (C-1213): the two-phase configure (every card's VRAM, then the host pools) builds the
+ * same pools as configure(), refuses the same oversubscription, and is configured only once the
+ * host half has run. */
+TEST(pool_two_phase_configure_matches_configure) {
+    Config c = small_config();
+    c.host_pool_mib = 1;
+    Pools one, two;
+    CHECK_OK(configure_pools(one, c));
+    CHECK_OK(two.configure_device(c, 0, &rad_malloc_allocator()));
+    CHECK(!two.configured());
+    CHECK_EQ(two.weights().bytes(), one.weights().bytes());
+    CHECK_EQ(two.kv().bytes(), one.kv().bytes());
+    CHECK_EQ(two.host_pinned().bytes(), 0ll);
+    CHECK_OK(two.configure_host(c, &rad_malloc_allocator()));
+    CHECK(two.configured());
+    CHECK_EQ(two.host_pinned().bytes(), one.host_pinned().bytes());
+    CHECK(two.fit_report() == one.fit_report());
+
+    Config big;
+    big.vram_weights_mib = 24 * 1024;
+    big.vram_kv_mib      = 12 * 1024;
+    Pools three;
+    CHECK_EQ(three.configure_device(big, 32ll << 30, &rad_malloc_allocator()), RAD_E_NOMEM);
+    CHECK(three.fit_report().find("over by") != std::string::npos);
+    CHECK(!three.configured());
+}
+
 TEST(pool_reservation_never_falls_through) {
     Config c = small_config();
     Pools p;
