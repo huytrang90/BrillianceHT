@@ -1,0 +1,36 @@
+# Brilliance 0.3.4ht profile: Qwen4-35B-A3B on TWO Radeon AI PRO R9700s, TP2 (HTOnelife, PCI buses 3 and 7).
+# Model file (unofficial community conversion of Qwen/Qwen4-35B-A3B-FP8, not a Qwen or Brilliance release):
+#   Pearcenator/Qwen4-35B-A3B-Radiance-i8, revision ced229cd540a0fe87f3d843616ba50eab9569db3
+#   qwen4-35b-a3b-fp8x-i8-hc8m.rad, 59,035,779,072 bytes, sha256 18f8a7a01c5743544b0d36d058d187b0c5e43a72c2a01f6fe97901cca578651f
+#   Query heads padded 16 -> 24 (zero heads) so the stock qwen4exp_fp8 plugin serves it; experts re-rounded FP8 -> int8.
+# brilliance-fetch: Pearcenator/Qwen4-35B-A3B-Radiance-i8 ced229cd540a0fe87f3d843616ba50eab9569db3 qwen4-35b-a3b-fp8x-i8-hc8m.rad
+# Design and reasons: D:\ai_code\data\qwen4\BRILLIANCE_034_MERGE.md, section "Qwen4 customization for HTOnelife".
+# Usage: D:\ai_code\data\qwen4\BRILLIANCE_034_USAGE.md. Not loaded on this PC yet (pending Henry's own test).
+# Key choices: every expert on the cards, n-gram table read from F:, exact wire, int8 KV, 256K x 4,
+# MTP 3, 8 linear-state checkpoints (a repeated prefix resumes instead of a full prefill).
+#   cd D:\ai_code\build\brl_src\Brilliance_v034ht\win
+#   .\serve.ps1 qwen4-35b-2card-r9700x2 -Bus 3,7 -Advise   (plans only; Henry's step)
+#   .\serve.ps1 qwen4-35b-2card-r9700x2 -Bus 3,7
+server:
+  host: 127.0.0.1
+  port: 8000
+memory:
+  gpu-memory-mib: 30720
+scheduler:
+  load-timeout: 600s
+models:
+  qwen4-35b-a3b:
+    model: F:/ai_models/Pearcenator/Qwen4-35B-A3B-Radiance-i8/qwen4-35b-a3b-fp8x-i8-hc8m.rad
+    tp: 2
+    placement: all_vram
+    ngram-placement: disk
+    vision-tower-placement: ram
+    max-num-seqs: 4
+    max-model-len: 262144
+    kv-cache-dtype: i8
+    prefix-cache-mib: 2048
+    checkpoint-slots: 8
+    tp-wire: exact
+    num-speculative-tokens: 3
+    max-num-batched-tokens: 4096
+    weight-prefetch: off
